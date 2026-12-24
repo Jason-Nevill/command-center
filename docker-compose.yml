@@ -1,0 +1,13 @@
+services:
+  command-center:
+    build: .
+    restart: unless-stopped
+    ports: ["127.0.0.1:8094:8094"]
+    environment:
+      CC_SOURCE: ${CC_SOURCE:-demo}
+      CC_TITLE: ${CC_TITLE:-Command Center}
+    volumes:
+      - data:/data
+      - ./index:/index:ro
+volumes:
+  data:

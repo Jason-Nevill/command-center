@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Stops a commit that touches files another agent has locked in the Command Center.
+# One install covers every worktree:  install -m 755 tools/git-hooks/pre-commit "$(git rev-parse --git-common-dir)/hooks/pre-commit"
+tool="$(git rev-parse --show-toplevel)/tools/vcc.py"
+[ -f "$tool" ] || exit 0   # branches from before the tool existed
+exec python3 "$tool" check-staged

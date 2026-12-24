@@ -1,0 +1,5 @@
+Command Center
+Copyright 2026 Jason Nevill and Ansley Nevill
+
+web/vendor/three.module.min.js and web/vendor/OrbitControls.js are part of three.js, copyright 2010-2024 three.js authors,
+used under the MIT licence in web/vendor/three.LICENSE. OrbitControls.js was changed: its import path points at the bundled copy.

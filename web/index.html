@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Command Center</title>
+<meta name="description" content="A self-hosted workspace where people and AI agents share one board, one set of file locks and one map of the code.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="js/main.js"></script>
+</head>
+<body>
+<header id="top">
+  <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 7l12 19L28 7M10 7l6 9.500L22 7"/></svg><h1 id="title">Command Center</h1><span id="source" class="chip"></span></div>
+  <div id="pulse" role="status" aria-live="polite"></div>
+  <div class="right">
+    <button id="palette-open" class="ghost">Search <kbd>Ctrl K</kbd></button>
+    <div id="roster" aria-label="People here now"></div>
+  </div>
+</header>
+<main id="board" aria-label="Task board"><div id="world"><svg id="ink" aria-hidden="true"></svg><div id="cards"></div></div><div id="cursors" aria-hidden="true"></div></main>
+<div id="tools" role="toolbar" aria-label="Board tools">
+  <button data-tool="move" aria-pressed="true" title="Move and pan (V)">Move</button>
+  <button data-tool="draw" aria-pressed="false" title="Draw (D)">Draw</button>
+  <button id="add-note" title="Add a note (N)">Note</button>
+  <span class="sep"></span>
+  <button id="zoom-out" aria-label="Zoom out">−</button><output id="zoom">100%</output><button id="zoom-in" aria-label="Zoom in">+</button>
+  <button id="fit" title="Fit everything (F)">Fit</button><button id="tidy" title="Put every card back in its lane, for everyone">Tidy</button><button id="clear-ink" title="Erase all drawings, for everyone">Erase ink</button>
+</div>
+<div id="windows"></div><div id="snap" hidden></div>
+<nav id="dock" aria-label="Apps"></nav>
+<dialog id="palette" aria-label="Search"><input id="palette-q" type="search" placeholder="Search tasks, apps and code" aria-label="Search" autocomplete="off" spellcheck="false"><div id="palette-r" role="listbox" aria-label="Results"></div></dialog>
+<dialog id="task" aria-labelledby="task-title"></dialog>
+<dialog id="hello" aria-labelledby="hello-t"><form method="dialog"><h2 id="hello-t">What should others see on your cursor?</h2><label>Your name <input id="hello-name" maxlength="32" required autocomplete="nickname"></label><button class="primary">Enter</button></form></dialog>
+<div id="toasts" role="status" aria-live="polite"></div>
+<noscript>This app needs JavaScript.</noscript>
+</body>
+</html>
