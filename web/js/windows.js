@@ -27,7 +27,7 @@ export function focus(w) {
   if (z >= 38) { z = 20; [...wins].sort((a, b) => a.el.style.zIndex - b.el.style.zIndex).forEach((o) => { o.el.style.zIndex = ++z; }); }
 }
 function makeWindow(rect) {
-  const tabs = h('div', { class: 'tabs', role: 'tablist' }), body = h('div', { class: 'body' });
+  const tabs = h('div', { class: 'tabs', role: 'tablist' }), body = h('div', { class: 'cc-window-content' });
   const w = { ids: [], on: null, tabs, body };
   const half = (side) => h('button', { class: 'snapb', title: `Snap ${side}`, 'aria-label': `Snap window ${side}`, onclick: () => place(w, zone(side)) }, side === 'left' ? '◧' : side === 'right' ? '◨' : '▢');
   const bar = h('div', { class: 'bar' }, tabs, h('div', { class: 'ctl' }, half('left'), half('right'), half('full')));
