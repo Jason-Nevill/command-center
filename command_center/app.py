@@ -29,6 +29,7 @@ log = logging.getLogger("command_center")
 ENV = os.environ.get
 MAX_AUDIO = 8 * 1024 * 1024
 MAX_PEERS = 60
+MAX_BODY = 256 * 1024  # every request except a recording
 ROOM_LIMIT = 8  # every participant connects to every other one, so rooms stay small
 ID = re.compile(r"^[\w.:-]{1,64}$")
 REDACT = re.compile(r"(?i)\b(pass(?:word|phrase)?|secret|token|api[ _-]?key)\b(\s*(?:is|=|:)\s*)\S+|\b(?:ghp|gho|ghs|sk|xox[abprs])[-_][\w-]{16,}|\bAKIA[0-9A-Z]{16}\b")
@@ -117,9 +118,13 @@ async def push_state(fresh=False):
 
 
 async def ticker():
+    pruned = time.time()  # the store also prunes when it opens
     while True:
         await asyncio.sleep(15)
         try:
+            if time.time() - pruned > 6 * 3600:
+                pruned = time.time()
+                await in_thread(ctx.store.prune)
             await push_state()
         except Exception:  # noqa: BLE001 - the live feed must survive one bad read
             log.exception("state push failed")
@@ -154,7 +159,15 @@ WRITE = [Depends(guard)]
 
 @app.middleware("http")
 async def headers(request, call_next):
-    r = await call_next(request)
+    size = request.headers.get("content-length", "0")
+    if request.url.path.startswith("/api/voice/"):  # a recording: that route counts the bytes as they arrive
+        r = await call_next(request)
+    elif "transfer-encoding" in request.headers or not size.isdigit():
+        r = JSONResponse({"detail": "Send a Content-Length"}, 411)
+    elif int(size) > MAX_BODY:
+        r = JSONResponse({"detail": "Request too large"}, 413)
+    else:
+        r = await call_next(request)
     r.headers["X-Content-Type-Options"] = "nosniff"
     r.headers["X-Frame-Options"] = "SAMEORIGIN"
     r.headers["Referrer-Policy"] = "same-origin"
@@ -312,7 +325,9 @@ async def _finish_voice(request_id, room, who):
         except (OSError, ValueError):
             break
         if code == 200:
-            await hub.broadcast({"type": "assistant", "to": who, "text": redact(d["reply_text"]), "audio": d["reply_audio_b64"]}, room=room)
+            if not isinstance(d, dict) or not isinstance(d.get("reply_text"), str):
+                break
+            await hub.broadcast({"type": "assistant", "to": who, "text": redact(d["reply_text"]), "audio": d.get("reply_audio_b64")}, room=room)
             return
     await hub.broadcast({"type": "assistant", "to": who, "text": "I could not finish that one. Please ask again."}, room=room)
 
@@ -327,9 +342,9 @@ async def voice(peer_id: str, request: Request):
         raise HTTPException(409, "Join a room first")
     audio = bytearray()
     async for part in request.stream():
-        audio += part
-        if len(audio) > MAX_AUDIO:
+        if len(audio) + len(part) > MAX_AUDIO:  # before copying, so the buffer never passes the limit
             raise HTTPException(413, "Recording too long")
+        audio += part
     mark = uuid.uuid4().hex
     body = (f'--{mark}\r\nContent-Disposition: form-data; name="file"; filename="speech.webm"\r\n'
             f"Content-Type: application/octet-stream\r\n\r\n").encode() + bytes(audio) + f"\r\n--{mark}--\r\n".encode()
@@ -339,9 +354,11 @@ async def voice(peer_id: str, request: Request):
         raise HTTPException(422 if exc.code == 422 else 502, "No speech recognised" if exc.code == 422 else "Speech service error") from exc
     except (OSError, ValueError) as exc:
         raise HTTPException(502, "Speech service unreachable") from exc
+    if not isinstance(d, dict) or not isinstance(d.get("transcript"), str):
+        raise HTTPException(502, "Speech service sent an unusable answer")
     room, who = peer["room"], peer["name"]
     await hub.broadcast({"type": "heard", "who": who, "text": redact(d["transcript"])}, room=room)
-    await hub.broadcast({"type": "assistant", "to": who, "text": redact(d.get("reply_text") or d.get("ack_text")), "audio": d.get("reply_audio_b64")}, room=room)
+    await hub.broadcast({"type": "assistant", "to": who, "text": redact(str(d.get("reply_text") or d.get("ack_text") or "")), "audio": d.get("reply_audio_b64")}, room=room)
     if d.get("request_id"):
         spawn(_finish_voice(d["request_id"], room, who))
     return {"ok": True}
@@ -356,7 +373,11 @@ def _run_tool(name, a, data):
         return [{k: t.get(k) for k in keep} for t in data["tasks"]
                 if a.get("lane") in (None, t["lane"]) and a.get("owner") in (None, t["owner"])]
     if name == "task_note":
-        if ctx.source.update_task(int(a["task_id"]), {"note": a["note"]}, a["agent"]) is None:
+        try:
+            found = ctx.source.update_task(int(a["task_id"]), {"note": a["note"]}, a["agent"])
+        except SourceError as exc:
+            raise RuntimeError(str(exc)) from exc
+        if found is None:
             raise LookupError("no such task")
         return {"ok": True}
     if name == "lease_acquire":
@@ -397,7 +418,8 @@ async def mcp_post(request: Request):
         message = await request.json()
     except ValueError:
         return JSONResponse(mcp._error(None, -32700, "Parse error"), 400)
-    wants_data = isinstance(message, dict) and (message.get("params") or {}).get("name") in ("task_list", "fleet_status")
+    params = message.get("params") if isinstance(message, dict) else None
+    wants_data = isinstance(params, dict) and params.get("name") in ("task_list", "fleet_status")
     data = await snapshot() if wants_data else {}
     reply = await in_thread(mcp.handle, message, lambda name, args: _run_tool(name, args, data))
     if reply is None:
@@ -446,7 +468,10 @@ async def on_message(pid, m):
         await hub.broadcast({"type": "tidy"})
     elif kind == "note":
         msg = {"type": "note", "id": _ident(m["id"]), "x": _num(m["x"]), "y": _num(m["y"]), "text": str(m.get("text", ""))[:2000], "color": _color(m["color"])}
-        ctx.store.put_note(msg["id"], msg["x"], msg["y"], msg["text"], msg["color"])
+        if not ctx.store.put_note(msg["id"], msg["x"], msg["y"], msg["text"], msg["color"]):
+            await hub.send(pid, {"type": "note-delete", "id": msg["id"]})
+            await hub.send(pid, {"type": "error", "text": "The board is full of notes. Delete one first."})
+            return
         await hub.broadcast(msg, skip=pid)
     elif kind == "note-delete":
         ctx.store.delete_note(_ident(m["id"]))

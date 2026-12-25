@@ -220,6 +220,8 @@ class CodeIndex:
             return False
         stamp = os.stat(path).st_mtime_ns
         if stamp != self._stamp:  # a new build was deployed
+            if self._db:
+                self._db.close()  # or every reload would pin the replaced file on disk
             self._db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False)
             self.meta = dict(self._db.execute("SELECT key,value FROM meta"))
             self._vectors, vec = None, os.path.join(self.dir, "vectors.npy")
@@ -228,7 +230,8 @@ class CodeIndex:
                 from model2vec import StaticModel
                 v = np.load(vec).astype("float32")
                 if len(v) == self._db.execute("SELECT count(*) FROM chunks").fetchone()[0]:
-                    self._vectors, self._model = v, StaticModel.from_pretrained(self.model_dir)
+                    self._model = self._model or StaticModel.from_pretrained(self.model_dir)
+                    self._vectors = v
             self._stamp = stamp
         return True
 

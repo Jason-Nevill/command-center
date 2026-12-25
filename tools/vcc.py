@@ -47,6 +47,23 @@ def call(path, body=None, method=None, timeout=10):
             return exc.code, {"detail": str(exc)}
 
 
+def fetch(path, key=None, body=None):
+    """The answer itself. Anything but a usable 200 is an error, not a traceback."""
+    code, d = call(path, body)
+    if code != 200:
+        raise OSError(f"HTTP {code}: {d.get('detail') if isinstance(d, dict) else d}")
+    if key is None:
+        return d
+    if not isinstance(d, dict) or key not in d:
+        raise OSError(f"unexpected answer: {str(d.get('error', d) if isinstance(d, dict) else d)[:300]}")
+    return d[key]
+
+
+def unlock(lease_id, agent):
+    code, d = call(f"/api/leases/{lease_id}?" + urllib.parse.urlencode({"agent": agent}), method="DELETE")
+    return None if code == 200 else (isinstance(d, dict) and d.get("detail")) or f"HTTP {code}"
+
+
 def git(*args):
     return subprocess.run(["git", *args], capture_output=True, text=True, check=False).stdout
 
@@ -123,17 +140,17 @@ def main(argv=None):
         return check_staged(agent)
     try:
         if a.cmd == "tasks":
-            for t in call("/api/state")[1]["tasks"]:
+            for t in fetch("/api/state", "tasks"):
                 if t["lane"] == a.lane or (a.lane is None and t["lane"] != "shipped"):
                     print(f"#{t['id']:<6}{t['lane']:<11}{t['owner'] or '-':<16}{t['title']}")
         elif a.cmd == "search":
-            for r in call("/api/search?" + urllib.parse.urlencode({"q": " ".join(a.query)}))[1]["results"]:
+            for r in fetch("/api/search?" + urllib.parse.urlencode({"q": " ".join(a.query)}), "results"):
                 print(f"\n{r['path']}:{r['start']}-{r['end']}\n{r['body']}")
         elif a.cmd == "fleet":
-            for h in call("/api/state")[1]["fleet"]:
+            for h in fetch("/api/state", "fleet"):
                 print(f"{h['name']:<24}{h['health'] or 'unknown':<10}{h['detail'] or ''}")
         elif a.cmd == "locks":
-            for x in call("/api/leases")[1]:
+            for x in fetch("/api/leases"):
                 print(f"{x['id']:<6}{x['agent']:<16}{', '.join(x['paths'])}")
         elif a.cmd == "lock":
             got, code = lock(agent, a.paths, a.task, a.minutes * 60)
@@ -141,9 +158,9 @@ def main(argv=None):
                 print(got["id"])
             return code
         elif a.cmd == "unlock":
-            code, d = call(f"/api/leases/{a.id}?" + urllib.parse.urlencode({"agent": agent}), method="DELETE")
-            if code != 200:
-                print(d.get("detail"), file=sys.stderr)
+            problem = unlock(a.id, agent)
+            if problem:
+                print(problem, file=sys.stderr)
                 return 1
         elif a.cmd == "run":
             command = a.command[1:] if a.command[:1] == ["--"] else a.command
@@ -155,14 +172,20 @@ def main(argv=None):
             try:
                 return subprocess.run(command, check=False, env={**os.environ, "VCC_AGENT": agent}).returncode
             finally:
-                call(f"/api/leases/{got['id']}?" + urllib.parse.urlencode({"agent": agent}), method="DELETE")
+                try:  # the command's own exit code is what matters to the caller
+                    problem = unlock(got["id"], agent)
+                except (OSError, ValueError) as exc:
+                    problem = exc
+                if problem:
+                    print(f"warning: lock {got['id']} was not released ({problem}); run: vcc.py unlock {got['id']}", file=sys.stderr)
         else:  # handoffs go through the same MCP tools the agents use
             name, args = ("handoff_inbox", {"agent": agent}) if a.cmd == "inbox" else (
                 "handoff_post", {"from_agent": agent, "to_agent": a.to, "message": a.message})
-            d = call("/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})[1]
-            print(d["result"]["content"][0]["text"])
-    except OSError as exc:
-        print(f"Command Center unreachable at {URL}: {exc}", file=sys.stderr)
+            d = fetch("/mcp", "result", {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})
+            print(d["content"][0]["text"])
+            return 1 if d.get("isError") else 0
+    except (OSError, ValueError) as exc:
+        print(f"Command Center at {URL} did not answer properly: {exc}", file=sys.stderr)
         return 1
     return 0
 

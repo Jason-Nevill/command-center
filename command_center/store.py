@@ -32,6 +32,9 @@ CREATE TABLE IF NOT EXISTS searches (at REAL NOT NULL, returned_tokens INTEGER N
 
 MAX_TTL = 8 * 3600
 MAX_STROKES = 400
+MAX_CARDS = 2000   # past this the longest-unmoved cards go back to their automatic place
+MAX_NOTES = 500
+KEEP_DAYS = 90
 
 
 class LeaseConflict(Exception):
@@ -65,6 +68,17 @@ class Store:
         # A run left 'running' by a crash or restart is not running any more.
         self._db.execute("UPDATE runs SET status='failed', error='service restarted', finished_at=? WHERE status='running'",
                          (time.time(),))
+        self.prune()
+
+    def prune(self, now=None):
+        """Finished history is kept for a while, not forever. Active locks and anything on the board are never touched."""
+        old = (now or time.time()) - KEEP_DAYS * 86400
+        with self._tx() as db:
+            db.execute("DELETE FROM leases WHERE coalesce(released_at, expires_at) < ?", (old,))
+            db.execute("DELETE FROM lease_paths WHERE lease_id NOT IN (SELECT id FROM leases)")
+            db.execute("DELETE FROM handoffs WHERE created_at < ?", (old,))
+            db.execute("DELETE FROM runs WHERE finished_at < ?", (old,))
+            db.execute("DELETE FROM searches WHERE at < ?", (old,))
 
     @contextmanager
     def _tx(self):
@@ -165,15 +179,21 @@ class Store:
         with self._tx() as db:
             db.execute("INSERT INTO cards VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET x=excluded.x,y=excluded.y,updated_at=excluded.updated_at",
                        (card_id, x, y, time.time()))
+            db.execute("DELETE FROM cards WHERE id NOT IN (SELECT id FROM cards ORDER BY updated_at DESC, rowid DESC LIMIT ?)", (MAX_CARDS,))
 
     def reset_cards(self):
         with self._tx() as db:
             db.execute("DELETE FROM cards")
 
     def put_note(self, note_id, x, y, text, color):
+        """False if the board is full. Somebody's words are never dropped to make room for new ones."""
         with self._tx() as db:
+            if not db.execute("SELECT 1 FROM notes WHERE id=?", (note_id,)).fetchone() and \
+                    db.execute("SELECT count(*) FROM notes").fetchone()[0] >= MAX_NOTES:
+                return False
             db.execute("INSERT INTO notes VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET x=excluded.x,y=excluded.y,"
                        "text=excluded.text,color=excluded.color,updated_at=excluded.updated_at", (note_id, x, y, text, color, time.time()))
+        return True
 
     def delete_note(self, note_id):
         with self._tx() as db:
